@@ -1,0 +1,11 @@
+/target/
+/backend/target/
+/desktop/node_modules/
+/desktop/dist/
+/desktop/release/
+/desktop/release-win/
+/desktop/release-branding-final/
+/data/
+.env
+.env.*
+*.log

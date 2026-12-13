@@ -1,0 +1,9 @@
+.git
+.idea
+desktop/node_modules
+desktop/dist
+desktop/release
+desktop/release-win
+backend/target
+target
+data

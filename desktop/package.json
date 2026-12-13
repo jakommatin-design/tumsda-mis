@@ -1,0 +1,77 @@
+{
+  "name": "tumsda-mis-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TUMSDA MIS Windows desktop client",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "concurrently -k \"vite --host 127.0.0.1\" \"npm:electron:dev\"",
+    "electron:dev": "wait-on http://127.0.0.1:5173 && electron .",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck && vite build",
+    "dist": "npm run build && electron-builder --win nsis"
+  },
+  "dependencies": {
+    "@fontsource-variable/plus-jakarta-sans": "^5.3.1",
+    "lucide-react": "^0.468.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "concurrently": "^9.1.2",
+    "electron": "^39.0.0",
+    "electron-builder": "^26.0.12",
+    "typescript": "^5.7.2",
+    "vite": "^7.0.0",
+    "wait-on": "^8.0.1"
+  },
+  "build": {
+    "appId": "org.tumsda.tdcmis",
+    "productName": "TUMSDA MIS",
+    "asar": false,
+    "electronDist": "node_modules/electron/dist",
+    "directories": {
+      "output": "release-win"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "win": {
+      "icon": "assets/church-icon.ico",
+      "signAndEditExecutable": true,
+      "verifyUpdateCodeSignature": false,
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://releases.tumsda.org/desktop/win-x64"
+      }
+    ],
+    "nsis": {
+      "installerIcon": "assets/church-icon.ico",
+      "uninstallerIcon": "assets/church-icon.ico",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  },
+  "allowScripts": {
+    "electron-winstaller": true,
+    "esbuild": true,
+    "electron": true
+  }
+}
