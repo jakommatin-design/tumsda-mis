@@ -885,3 +885,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
+
+.user-state-avatar img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; display: block; }
+.user-state-avatar-lg { width: 48px; height: 48px; font-size: 18px; }
+.settings-avatar-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 12px 0; }
+.offline-sync-pill { padding: 5px 10px; border-radius: 999px; border: 1px solid var(--warning); background: #fff3e4; color: #8c4405; font-size: 12px; font-weight: 600; cursor: pointer; }
+.theme-dark .offline-sync-pill { background: #332414; color: #f7be85; }
+.communications-status-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }

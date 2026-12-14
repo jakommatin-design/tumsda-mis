@@ -55,11 +55,19 @@ public class CloudinaryPhotoService {
     }
 
     public CloudinaryPhoto upload(String churchId, String memberId, MultipartFile file) {
+        return uploadToFolder("members", churchId, memberId, file);
+    }
+
+    public CloudinaryPhoto uploadUserAvatar(String churchId, String userId, MultipartFile file) {
+        return uploadToFolder("users", churchId, userId, file);
+    }
+
+    private CloudinaryPhoto uploadToFolder(String kind, String churchId, String ownerId, MultipartFile file) {
         requireConfigured();
         byte[] image = readAndValidate(file);
         String format = validateImage(image, file.getContentType());
-        String folder = "tumsda/members/" + safeId(churchId);
-        String publicId = folder + "/" + safeId(memberId) + "-" + UUID.randomUUID();
+        String folder = "tumsda/" + kind + "/" + safeId(churchId);
+        String publicId = folder + "/" + safeId(ownerId) + "-" + UUID.randomUUID();
         long timestamp = Instant.now().getEpochSecond();
         Map<String, String> signedFields = new TreeMap<>();
         signedFields.put("folder", folder);
@@ -98,20 +106,20 @@ public class CloudinaryPhotoService {
     }
 
     public String deliveryUrl(String publicId, long version, String format) {
-        if (!isConfigured() || !publicId.matches("tumsda/members/[a-fA-F0-9-]+/[a-fA-F0-9-]+")
+        if (!isConfigured() || !publicId.matches("tumsda/(members|users)/[a-fA-F0-9-]+/[a-fA-F0-9-]+")
                 || version < 1 || !format.matches("jpg|png")) {
             return null;
         }
-        String signedPath = "v" + version + "/" + publicId + "." + format;
+        String toSign = publicId + "." + format;
         String signature = Base64.getUrlEncoder().withoutPadding()
-                .encodeToString(sha1((signedPath + apiSecret).getBytes(StandardCharsets.UTF_8)))
+                .encodeToString(sha1((toSign + apiSecret).getBytes(StandardCharsets.UTF_8)))
                 .substring(0, 8);
-        return "https://res.cloudinary.com/" + cloudName + "/image/authenticated/s--" + signature + "--/" + signedPath;
+        return "https://res.cloudinary.com/" + cloudName + "/image/authenticated/s--" + signature + "--/v" + version + "/" + toSign;
     }
 
     public void delete(String publicId) {
         requireConfigured();
-        if (publicId == null || !publicId.matches("tumsda/members/[a-fA-F0-9-]+/[a-fA-F0-9-]+")) return;
+        if (publicId == null || !publicId.matches("tumsda/(members|users)/[a-fA-F0-9-]+/[a-fA-F0-9-]+")) return;
         long timestamp = Instant.now().getEpochSecond();
         Map<String, String> signedFields = new TreeMap<>();
         signedFields.put("public_id", publicId);
@@ -152,7 +160,7 @@ public class CloudinaryPhotoService {
         return URLEncoder.encode(value, StandardCharsets.UTF_8);
     }
 
-    private boolean isConfigured() {
+    public boolean isConfigured() {
         return cloudName.matches("[a-zA-Z0-9-]{2,100}") && !apiKey.isBlank() && !apiSecret.isBlank();
     }
 

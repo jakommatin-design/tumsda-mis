@@ -40,13 +40,13 @@ public class UserAdministrationService {
 
     public List<UserResponse> list(AppPrincipal principal) {
         return jdbcTemplate.query("""
-                SELECT id, username, display_name, permissions_json, active, created_at, person_id, ministry_scope_only
+                SELECT id, username, display_name, permissions_json, active, created_at, person_id, ministry_scope_only, email
                 FROM app_users WHERE church_id = ? ORDER BY username
                 """, (result, row) -> new UserResponse(
                 result.getString("id"), result.getString("username"), result.getString("display_name"),
                 readPermissions(result.getString("permissions_json")), result.getBoolean("active"),
                 result.getTimestamp("created_at").toInstant(),
-                result.getString("person_id"), result.getBoolean("ministry_scope_only")), principal.churchId());
+                result.getString("person_id"), result.getBoolean("ministry_scope_only"), result.getString("email")), principal.churchId());
     }
 
     @Transactional
@@ -57,11 +57,11 @@ public class UserAdministrationService {
         String personId = nullable(request.personId());
         try {
             jdbcTemplate.update("""
-                    INSERT INTO app_users (id, church_id, username, display_name, password_hash, roles_json, permissions_json, person_id, ministry_scope_only)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO app_users (id, church_id, username, display_name, password_hash, roles_json, permissions_json, person_id, ministry_scope_only, email)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, userId, principal.churchId(), username, request.displayName().trim(),
                     passwordEncoder.encode(request.password()), toJson(List.of(roleFor(permissions))), toJson(permissions),
-                    personId, request.ministryScopeOnly());
+                    personId, request.ministryScopeOnly(), nullable(request.email()));
         } catch (DuplicateKeyException exception) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "That username is already in use");
         }
@@ -86,22 +86,23 @@ public class UserAdministrationService {
         }
 
         String personId = nullable(request.personId());
+        String email = nullable(request.email());
         try {
             if (request.password() == null || request.password().isBlank()) {
                 jdbcTemplate.update("""
                         UPDATE app_users SET display_name = ?, roles_json = ?, permissions_json = ?, active = ?,
-                            person_id = ?, ministry_scope_only = ?
+                            person_id = ?, ministry_scope_only = ?, email = ?
                         WHERE id = ? AND church_id = ?
                         """, request.displayName().trim(), toJson(List.of(roleFor(permissions))), toJson(permissions),
-                        request.active(), personId, request.ministryScopeOnly(), userId, principal.churchId());
+                        request.active(), personId, request.ministryScopeOnly(), email, userId, principal.churchId());
             } else {
                 jdbcTemplate.update("""
                         UPDATE app_users SET display_name = ?, password_hash = ?, roles_json = ?, permissions_json = ?,
-                            active = ?, person_id = ?, ministry_scope_only = ?
+                            active = ?, person_id = ?, ministry_scope_only = ?, email = ?
                         WHERE id = ? AND church_id = ?
                         """, request.displayName().trim(), passwordEncoder.encode(request.password()),
                         toJson(List.of(roleFor(permissions))), toJson(permissions), request.active(),
-                        personId, request.ministryScopeOnly(), userId, principal.churchId());
+                        personId, request.ministryScopeOnly(), email, userId, principal.churchId());
             }
         } catch (DuplicateKeyException exception) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "User details conflict with another account");
@@ -117,13 +118,13 @@ public class UserAdministrationService {
 
     private UserResponse findUser(String churchId, String userId) {
         List<UserResponse> users = jdbcTemplate.query("""
-                SELECT id, username, display_name, permissions_json, active, created_at, person_id, ministry_scope_only
+                SELECT id, username, display_name, permissions_json, active, created_at, person_id, ministry_scope_only, email
                 FROM app_users WHERE id = ? AND church_id = ?
                 """, (result, row) -> new UserResponse(
                 result.getString("id"), result.getString("username"), result.getString("display_name"),
                 readPermissions(result.getString("permissions_json")), result.getBoolean("active"),
                 result.getTimestamp("created_at").toInstant(),
-                result.getString("person_id"), result.getBoolean("ministry_scope_only")), userId, churchId);
+                result.getString("person_id"), result.getBoolean("ministry_scope_only"), result.getString("email")), userId, churchId);
         if (users.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found");
         }
@@ -170,16 +171,24 @@ public class UserAdministrationService {
     }
 
     public record CreateUserRequest(String username, String displayName, String password, List<String> permissions,
-                                    String personId, boolean ministryScopeOnly) {
+                                    String personId, boolean ministryScopeOnly, String email) {
         public CreateUserRequest(String username, String displayName, String password, List<String> permissions) {
-            this(username, displayName, password, permissions, null, false);
+            this(username, displayName, password, permissions, null, false, null);
+        }
+        public CreateUserRequest(String username, String displayName, String password, List<String> permissions,
+                                 String personId, boolean ministryScopeOnly) {
+            this(username, displayName, password, permissions, personId, ministryScopeOnly, null);
         }
     }
 
     public record UpdateUserRequest(String displayName, String password, List<String> permissions, boolean active,
-                                    String personId, boolean ministryScopeOnly) {
+                                    String personId, boolean ministryScopeOnly, String email) {
         public UpdateUserRequest(String displayName, String password, List<String> permissions, boolean active) {
-            this(displayName, password, permissions, active, null, false);
+            this(displayName, password, permissions, active, null, false, null);
+        }
+        public UpdateUserRequest(String displayName, String password, List<String> permissions, boolean active,
+                                 String personId, boolean ministryScopeOnly) {
+            this(displayName, password, permissions, active, personId, ministryScopeOnly, null);
         }
     }
 
@@ -191,9 +200,14 @@ public class UserAdministrationService {
             boolean active,
             Instant createdAt,
             String personId,
-            boolean ministryScopeOnly) {
+            boolean ministryScopeOnly,
+            String email) {
         public UserResponse(String id, String username, String displayName, List<String> permissions, boolean active, Instant createdAt) {
-            this(id, username, displayName, permissions, active, createdAt, null, false);
+            this(id, username, displayName, permissions, active, createdAt, null, false, null);
+        }
+        public UserResponse(String id, String username, String displayName, List<String> permissions, boolean active,
+                            Instant createdAt, String personId, boolean ministryScopeOnly) {
+            this(id, username, displayName, permissions, active, createdAt, personId, ministryScopeOnly, null);
         }
     }
 }

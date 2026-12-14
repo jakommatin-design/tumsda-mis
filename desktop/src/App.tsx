@@ -39,9 +39,11 @@ import {
   archiveMember,
   clearAuditEvents,
   createAdminUser,
+  createContribution,
   createInitialAdmin,
   createMember,
   downloadDocument,
+  forgotPassword,
   getAdminUsers,
   getApiBaseUrl,
   getApiHealth,
@@ -57,8 +59,11 @@ import {
   getOperationsReport,
   getRoleDashboard,
   getSetupStatus,
+  recordAttendance,
   refreshAuthSession,
   removeMemberPhoto,
+  removeUserAvatar,
+  resetPassword,
   revealMemberContact,
   saveApiBaseUrl,
   signIn,
@@ -68,6 +73,7 @@ import {
   updateChurchProfile,
   updateMember,
   uploadMemberPhoto,
+  uploadUserAvatar,
   type AdminUser,
   type AdminUserInput,
   type ApiHealth,
@@ -94,9 +100,11 @@ import DialogCard from './DialogCard';
 import { CHURCH_CURRENCY, formatAmount, formatDate, formatDateTime, humanizeLabel, maskIdNumber, maskPhone } from './format';
 import { useI18n } from './i18n';
 import { canAccessNavItem, navigationItems } from './navigation';
-import { getCachedQuery, invalidateQueryPrefix, setCachedQuery } from './queryCache';
+import { enqueueOutbox, listOutbox, removeOutbox, type OutboxItem } from './offlineStore';
+import { getCachedQuery, getPersistentCachedQuery, invalidateQueryPrefix, setCachedQuery } from './queryCache';
 import { type WorkspaceId } from './OperationsWorkspace';
 
+const CommunicationsWorkspace = lazy(() => import('./CommunicationsWorkspace'));
 const EventsWorkspace = lazy(() => import('./EventsWorkspace'));
 const GivingWorkspace = lazy(() => import('./GivingWorkspace'));
 const MemberImportDrawer = lazy(() => import('./MemberImportDrawer'));
@@ -115,6 +123,7 @@ const MODULE_PERMISSIONS: Record<string, string[]> = {
   assets: ['assets.read', 'assets.write'],
   ministries: ['ministries.read', 'ministries.write'],
   events: ['events.read', 'events.write'],
+  communications: ['ministries.read', 'members.read', 'users.manage'],
   reports: ['reports.read'],
   website: ['cms.read', 'cms.write', 'cms.publish'],
   documents: ['documents.read', 'documents.write'],
@@ -147,6 +156,8 @@ export default function App() {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notificationsLoading, setNotificationsLoading] = useState(false);
+  const [outboxItems, setOutboxItems] = useState<OutboxItem[]>([]);
+  const [syncingOutbox, setSyncingOutbox] = useState(false);
   const sidebarSearchRef = useRef<HTMLInputElement>(null);
   const activeItem = navigationItems.find((item) => item.id === activeId) ?? navigationItems[0];
 
@@ -195,6 +206,54 @@ export default function App() {
       .finally(() => { if (!controller.signal.aborted) setNotificationsLoading(false); });
     return () => controller.abort();
   }, [session, activeId]);
+
+  const refreshOutbox = useCallback(() => {
+    void listOutbox().then(setOutboxItems);
+  }, []);
+
+  useEffect(() => {
+    refreshOutbox();
+    window.addEventListener('tumsda:outbox-changed', refreshOutbox);
+    return () => window.removeEventListener('tumsda:outbox-changed', refreshOutbox);
+  }, [refreshOutbox]);
+
+  const syncOfflineOutbox = useCallback(async () => {
+    if (!session || syncingOutbox || connection !== 'online') return;
+    const pending = await listOutbox();
+    if (pending.length === 0) return;
+    setSyncingOutbox(true);
+    let synced = 0;
+    try {
+      for (const item of pending) {
+        if (item.kind === 'CREATE_MEMBER') {
+          await createMember(session.accessToken, item.payload as MemberInput);
+          await removeOutbox(item.id);
+          synced++;
+        } else if (item.kind === 'CREATE_CONTRIBUTION') {
+          await createContribution(session.accessToken, item.payload as Parameters<typeof createContribution>[1]);
+          await removeOutbox(item.id);
+          synced++;
+        } else if (item.kind === 'MARK_ATTENDANCE') {
+          const p = item.payload as { sessionId: string; personId: string; status: 'PRESENT' | 'ABSENT' | 'EXCUSED' };
+          await recordAttendance(session.accessToken, p.sessionId, { personId: p.personId, status: p.status });
+          await removeOutbox(item.id);
+          synced++;
+        }
+      }
+      if (synced > 0) invalidateQueryPrefix('members:');
+    } catch {
+      // Stop on first error so remaining items stay safely queued for retry.
+    } finally {
+      setSyncingOutbox(false);
+      refreshOutbox();
+    }
+  }, [session, syncingOutbox, connection, refreshOutbox]);
+
+  useEffect(() => {
+    if (connection === 'online' && session && outboxItems.length > 0 && !syncingOutbox) {
+      void syncOfflineOutbox();
+    }
+  }, [connection, session, outboxItems.length, syncingOutbox, syncOfflineOutbox]);
 
   useEffect(() => {
     const onResize = () => {
@@ -418,6 +477,17 @@ export default function App() {
               <Search size={13} />
               <span>{t('topbar.palette')}</span>
             </button>
+            {outboxItems.length > 0 && (
+              <button
+                type="button"
+                className="offline-sync-pill"
+                disabled={syncingOutbox || connection !== 'online'}
+                onClick={() => void syncOfflineOutbox()}
+                title="Offline items queued in IndexedDB"
+              >
+                {syncingOutbox ? 'Syncing…' : `${outboxItems.length} pending offline`}
+              </button>
+            )}
             <div className={`connection-pill connection-${connection}`} title={lastChecked ? `Checked ${lastChecked.toLocaleTimeString()}` : 'Checking connection'}>
               {connection === 'online' ? <Wifi size={15} /> : connection === 'offline' ? <WifiOff size={15} /> : <RefreshCw className="spin" size={14} />}
               <span>{connection === 'online' ? t('topbar.connected') : connection === 'offline' ? t('topbar.offline') : t('topbar.checking')}</span>
@@ -480,7 +550,9 @@ export default function App() {
             {session && (
               <>
                 <div className="user-state">
-                  <div className="user-state-avatar">{session.displayName.slice(0, 1).toUpperCase()}</div>
+                  <div className="user-state-avatar">
+                    {session.avatarUrl ? <img src={session.avatarUrl} alt={session.displayName} /> : session.displayName.slice(0, 1).toUpperCase()}
+                  </div>
                   <div><strong>{session.displayName}</strong><span>{session.username}</span></div>
                 </div>
                 <button type="button" className="icon-button" onClick={() => void handleSignOut()} aria-label={t('topbar.signout')} title={t('topbar.signout')}>
@@ -501,6 +573,7 @@ export default function App() {
                   token={session.accessToken}
                   canWrite={session.permissions.includes('members.write')}
                   canReadDocuments={session.permissions.includes('documents.read')}
+                  isOffline={connection === 'offline'}
                 />
               </MembershipErrorBoundary>
             ) : activeId === 'membership' && session ? (
@@ -531,6 +604,12 @@ export default function App() {
               </Suspense>
             ) : activeId === 'events' && session ? (
               <PermissionDeniedState permission="events.read or events.write" />
+            ) : activeId === 'communications' && session && session.permissions.some((p) => MODULE_PERMISSIONS.communications.includes(p)) ? (
+              <Suspense fallback={<div className="surface" style={{ padding: 24 }}>Loading communications…</div>}>
+                <CommunicationsWorkspace token={session.accessToken} permissions={session.permissions} />
+              </Suspense>
+            ) : activeId === 'communications' && session ? (
+              <PermissionDeniedState permission="ministries.read or members.read" />
             ) : activeId === 'audit' && session?.permissions.includes('audit.read') ? (
               <AuditWorkspace token={session.accessToken} canClear={session.permissions.includes('users.manage')} />
             ) : activeId === 'audit' && session ? (
@@ -559,6 +638,7 @@ export default function App() {
                 onDensityChange={setDensity}
                 onCheckConnection={() => void checkConnection()}
                 lastChecked={lastChecked}
+                onAvatarChanged={(avatarUrl) => setSession((cur) => cur ? { ...cur, avatarUrl } : cur)}
               />
             ) : (
               <ModuleEmptyState item={activeItem} />
@@ -588,9 +668,11 @@ function AuthGate({
   onApiAddressSave: (value: string) => string;
   onAuthenticated: (session: AuthSession) => void;
 }) {
-  const [mode, setMode] = useState<'login' | 'setup'>(status?.setupRequired ? 'setup' : 'login');
+  const [mode, setMode] = useState<'login' | 'setup' | 'forgot' | 'reset'>(status?.setupRequired ? 'setup' : 'login');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [resetNotice, setResetNotice] = useState('');
+  const [resetIdentifier, setResetIdentifier] = useState('');
   const [addressDraft, setAddressDraft] = useState(apiBaseUrl);
   const [addressError, setAddressError] = useState('');
   const [addressNotice, setAddressNotice] = useState('');
@@ -604,7 +686,26 @@ function AuthGate({
     const form = new FormData(event.currentTarget);
     setBusy(true);
     setError('');
+    setResetNotice('');
     try {
+      if (mode === 'forgot') {
+        const identifier = String(form.get('identifier') ?? '').trim();
+        const res = await forgotPassword(identifier);
+        setResetIdentifier(identifier);
+        setResetNotice(res.message);
+        setMode('reset');
+        return;
+      }
+      if (mode === 'reset') {
+        const res = await resetPassword({
+          identifier: String(form.get('identifier') ?? resetIdentifier).trim(),
+          code: String(form.get('code') ?? '').trim(),
+          newPassword: String(form.get('newPassword') ?? ''),
+        });
+        setResetNotice(res.message);
+        setMode('login');
+        return;
+      }
       const authenticated = mode === 'setup'
         ? await createInitialAdmin({
             setupToken: String(form.get('setupToken')),
@@ -631,11 +732,15 @@ function AuthGate({
           <div><strong>TUMSDA MIS</strong><span>Church workspace</span></div>
         </div>
         <p className="eyebrow">ACCOUNT ACCESS</p>
-        <h1>{mode === 'setup' ? 'Set up your workspace' : 'Welcome back'}</h1>
+        <h1>{mode === 'setup' ? 'Set up your workspace' : mode === 'forgot' ? 'Reset password' : mode === 'reset' ? 'Enter reset code' : 'Welcome back'}</h1>
         <p className="auth-description">
           {mode === 'setup'
             ? 'Create the first administrator account for this church database.'
-            : 'Sign in with your account to access church records.'}
+            : mode === 'forgot'
+              ? 'Enter your username or account email to receive a 6-digit reset code.'
+              : mode === 'reset'
+                ? 'Enter the 6-digit code sent to your email and choose a new password.'
+                : 'Sign in with your account to access church records.'}
         </p>
         {status === null ? (
           <div className="form-message" role="status">Checking workspace setup…</div>
@@ -654,14 +759,36 @@ function AuthGate({
                 </div>
               </>
             )}
-            <label>Username<input name="username" autoComplete="username" required minLength={3} maxLength={120} pattern="[A-Za-z0-9][A-Za-z0-9._-]*" /></label>
-            {mode === 'setup' && <label>Display name<input name="displayName" autoComplete="name" required maxLength={200} /></label>}
-            <label>Password<input name="password" type="password" autoComplete={mode === 'setup' ? 'new-password' : 'current-password'} required minLength={mode === 'setup' ? 12 : 1} maxLength={128} /></label>
+            {mode === 'forgot' ? (
+              <label>Username or email<input name="identifier" required maxLength={255} defaultValue={resetIdentifier} /></label>
+            ) : mode === 'reset' ? (
+              <>
+                <label>Username or email<input name="identifier" required maxLength={255} defaultValue={resetIdentifier} /></label>
+                <label>6-digit reset code<input name="code" required minLength={4} maxLength={32} autoComplete="one-time-code" /></label>
+                <label>New password (12+ chars)<input name="newPassword" type="password" required minLength={12} maxLength={128} autoComplete="new-password" /></label>
+              </>
+            ) : (
+              <>
+                <label>Username<input name="username" autoComplete="username" required minLength={3} maxLength={120} pattern="[A-Za-z0-9][A-Za-z0-9._-]*" /></label>
+                {mode === 'setup' && <label>Display name<input name="displayName" autoComplete="name" required maxLength={200} /></label>}
+                <label>Password<input name="password" type="password" autoComplete={mode === 'setup' ? 'new-password' : 'current-password'} required minLength={mode === 'setup' ? 12 : 1} maxLength={128} /></label>
+              </>
+            )}
+            {resetNotice && <div className="form-message" role="status">{resetNotice}</div>}
             {error && <div className="form-message form-message-error" role="alert">{error}</div>}
             <button className="primary-button auth-submit" type="submit" disabled={busy}>
-              {busy ? 'Please wait…' : mode === 'setup' ? 'Create administrator' : 'Sign in'}
+              {busy ? 'Please wait…' : mode === 'setup' ? 'Create administrator' : mode === 'forgot' ? 'Send reset code' : mode === 'reset' ? 'Update password' : 'Sign in'}
             </button>
           </form>
+        )}
+        {(mode === 'login' || mode === 'forgot' || mode === 'reset') && (
+          <button
+            className="auth-switch"
+            type="button"
+            onClick={() => { setMode(mode === 'login' ? 'forgot' : 'login'); setError(''); setResetNotice(''); }}
+          >
+            {mode === 'login' ? 'Forgot password? Reset via email' : 'Back to sign in'}
+          </button>
         )}
         {status?.setupRequired && status.setupEnabled && (
           <button className="auth-switch" type="button" onClick={() => { setMode(mode === 'setup' ? 'login' : 'setup'); setError(''); }}>
@@ -719,10 +846,12 @@ function MembersWorkspace({
   token,
   canWrite,
   canReadDocuments,
+  isOffline = false,
 }: {
   token: string;
   canWrite: boolean;
   canReadDocuments: boolean;
+  isOffline?: boolean;
 }) {
   const { pushToast } = useToast();
   const [members, setMembers] = useState<Member[]>([]);
@@ -795,8 +924,16 @@ function MembersWorkspace({
           setHasMoreMembers(page.hasMore);
           setCachedQuery(cacheKey, { members: page.members, totalCount: page.totalCount, hasMore: page.hasMore });
         })
-        .catch((loadError: unknown) => {
-          if (!controller.signal.aborted) setError(loadError instanceof Error ? loadError.message : 'Could not load member records.');
+        .catch(async (loadError: unknown) => {
+          if (controller.signal.aborted) return;
+          const offlineCached = await getPersistentCachedQuery<{ members: Member[]; totalCount: number; hasMore: boolean }>(cacheKey);
+          if (offlineCached) {
+            setMembers(offlineCached.members);
+            setMemberTotal(offlineCached.totalCount);
+            setHasMoreMembers(offlineCached.hasMore);
+          } else {
+            setError(loadError instanceof Error ? loadError.message : 'Could not load member records.');
+          }
         })
         .finally(() => {
           if (!controller.signal.aborted) setLoading(false);
@@ -980,6 +1117,13 @@ function MembersWorkspace({
     const payload = Object.fromEntries(Object.entries(draft).filter(([, value]) => value !== '')) as MemberInput;
     if (editingId && editingMember?.version !== undefined) {
       payload.expectedVersion = editingMember.version;
+    }
+    if (!editingId && (isOffline || (typeof navigator !== 'undefined' && !navigator.onLine))) {
+      await enqueueOutbox('CREATE_MEMBER', `New member: ${payload.firstName} ${payload.lastName}`, payload);
+      closeForm();
+      pushToast({ message: 'Saved offline. Will upload automatically when internet returns.', tone: 'info' });
+      setSaving(false);
+      return;
     }
     try {
       let savedMember = editingId
@@ -2112,6 +2256,7 @@ function SettingsWorkspace({
   onDensityChange,
   onCheckConnection,
   lastChecked,
+  onAvatarChanged,
 }: {
   darkMode: boolean;
   onDarkModeChange: (enabled: boolean) => void;
@@ -2125,11 +2270,14 @@ function SettingsWorkspace({
   onDensityChange: (value: 'comfortable' | 'compact') => void;
   onCheckConnection: () => void;
   lastChecked: Date | null;
+  onAvatarChanged?: (avatarUrl: string | null) => void;
 }) {
+  const { pushToast } = useToast();
   const { language, setLanguage, t } = useI18n();
   const [addressDraft, setAddressDraft] = useState(apiBaseUrl);
   const [addressError, setAddressError] = useState('');
   const [addressNotice, setAddressNotice] = useState('');
+  const [avatarBusy, setAvatarBusy] = useState(false);
 
   useEffect(() => setAddressDraft(apiBaseUrl), [apiBaseUrl]);
 
@@ -2181,10 +2329,58 @@ function SettingsWorkspace({
             <div><dt>Session expiry</dt><dd>{session ? formatDateTime(session.expiresAt) : '—'}</dd></div>
           </dl>
           {session && (
-            <div className="settings-access-list">
-              <strong>{session.permissions.length} assigned permissions</strong>
-              <div>{session.permissions.length ? session.permissions.map((permission) => <span key={permission}>{permission}</span>) : <em>No permissions assigned.</em>}</div>
-            </div>
+            <>
+              <div className="settings-avatar-row">
+                <div className="user-state-avatar user-state-avatar-lg">
+                  {session.avatarUrl ? <img src={session.avatarUrl} alt={session.displayName} /> : session.displayName.slice(0, 1).toUpperCase()}
+                </div>
+                <div className="giving-toolbar-actions">
+                  <label className="secondary-button" style={{ cursor: 'pointer' }}>
+                    <Upload size={14} /> {avatarBusy ? 'Uploading…' : 'Profile photo'}
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png"
+                      style={{ display: 'none' }}
+                      disabled={avatarBusy}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        setAvatarBusy(true);
+                        void uploadUserAvatar(session.accessToken, file)
+                          .then((res) => {
+                            onAvatarChanged?.(res.avatarUrl);
+                            pushToast({ message: 'Profile photo updated.', tone: 'success' });
+                          })
+                          .catch((err: unknown) => pushToast({ message: err instanceof Error ? err.message : 'Upload failed.', tone: 'error' }))
+                          .finally(() => setAvatarBusy(false));
+                      }}
+                    />
+                  </label>
+                  {session.avatarUrl && (
+                    <button
+                      type="button"
+                      className="text-action"
+                      disabled={avatarBusy}
+                      onClick={() => {
+                        setAvatarBusy(true);
+                        void removeUserAvatar(session.accessToken)
+                          .then(() => {
+                            onAvatarChanged?.(null);
+                            pushToast({ message: 'Profile photo removed.', tone: 'info' });
+                          })
+                          .finally(() => setAvatarBusy(false));
+                      }}
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="settings-access-list">
+                <strong>{session.permissions.length} assigned permissions</strong>
+                <div>{session.permissions.length ? session.permissions.map((permission) => <span key={permission}>{permission}</span>) : <em>No permissions assigned.</em>}</div>
+              </div>
+            </>
           )}
         </article>
 
@@ -2234,6 +2430,7 @@ function UserAdministrationWorkspace({ token, currentUserId }: { token: string; 
   const [drawerError, setDrawerError] = useState('');
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [permissions, setPermissions] = useState<string[]>([]);
   const [active, setActive] = useState(true);
@@ -2301,6 +2498,7 @@ function UserAdministrationWorkspace({ token, currentUserId }: { token: string; 
     setEditingUser(null);
     setUsername('');
     setDisplayName('');
+    setEmail('');
     setPassword('');
     setPermissions([]);
     setActive(true);
@@ -2318,6 +2516,7 @@ function UserAdministrationWorkspace({ token, currentUserId }: { token: string; 
     setEditingUser(user);
     setUsername(user.username);
     setDisplayName(user.displayName);
+    setEmail(user.email ?? '');
     setPassword('');
     setPermissions(user.permissions);
     setActive(user.active);
@@ -2343,6 +2542,7 @@ function UserAdministrationWorkspace({ token, currentUserId }: { token: string; 
       permissions,
       personId: personId || undefined,
       ministryScopeOnly,
+      email: email.trim() || undefined,
       ...(editingUser ? { active } : {}),
     };
     try {
@@ -2443,6 +2643,7 @@ function UserAdministrationWorkspace({ token, currentUserId }: { token: string; 
           <div className="member-form-grid admin-form-grid">
             <label>Username *<input required disabled={Boolean(editingUser)} minLength={3} maxLength={120} pattern="[A-Za-z0-9][A-Za-z0-9._-]*" value={username} onChange={(event) => setUsername(event.target.value)} /></label>
             <label>Display name *<input required maxLength={200} value={displayName} onChange={(event) => setDisplayName(event.target.value)} /></label>
+            <label>Email (for password reset)<input type="email" maxLength={255} value={email} onChange={(event) => setEmail(event.target.value)} placeholder="user@church.org" /></label>
             <label>{editingUser ? 'Reset password (optional)' : 'Temporary password *'}<input type="password" required={!editingUser} minLength={12} maxLength={128} autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} /></label>
             <div className="permission-checklist">
               {permissionOptions.map((option) => (

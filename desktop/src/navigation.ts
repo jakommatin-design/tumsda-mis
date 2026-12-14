@@ -8,6 +8,7 @@ import {
   Globe2,
   HandCoins,
   LayoutDashboard,
+  Mail,
   ReceiptText,
   Settings2,
   ShieldCheck,
@@ -100,6 +101,15 @@ export const navigationItems: NavigationItem[] = [
     description: 'Church calendar, schedules and venue planning.',
     icon: CalendarDays,
     permissions: ['events.read', 'events.write'],
+  },
+  {
+    id: 'communications',
+    labelKey: 'nav.communications',
+    label: 'Communications',
+    group: 'Activities',
+    description: 'Send church-wide or ministry announcements via SMTP Email and SMS.',
+    icon: Mail,
+    permissions: ['ministries.read', 'members.read', 'users.manage'],
   },
   {
     id: 'assets',

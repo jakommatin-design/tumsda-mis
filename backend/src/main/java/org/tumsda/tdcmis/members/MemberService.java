@@ -29,11 +29,11 @@ public class MemberService {
                    p.baptism_status, p.baptism_date, p.profile_photo_public_id, p.profile_photo_version, p.profile_photo_format,
                    p.version, p.graduation_date, p.birth_date
             FROM people p
-            LEFT JOIN memberships m ON m.id = (
-                SELECT m2.id FROM memberships m2
-                WHERE m2.church_id = p.church_id AND m2.person_id = p.id
-                ORDER BY m2.updated_at DESC, m2.id DESC LIMIT 1
-            )
+            LEFT JOIN (
+                SELECT id, church_id, person_id, membership_number, status, membership_date,
+                       ROW_NUMBER() OVER (PARTITION BY church_id, person_id ORDER BY updated_at DESC, id DESC) AS rn
+                FROM memberships
+            ) m ON m.church_id = p.church_id AND m.person_id = p.id AND m.rn = 1
             """;
 
     private final JdbcTemplate jdbcTemplate;

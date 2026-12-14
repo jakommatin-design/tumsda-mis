@@ -47,7 +47,7 @@ public class UserAdministrationController {
             HttpServletRequest request) {
         return userService.create(principal, new UserAdministrationService.CreateUserRequest(
                 payload.username(), payload.displayName(), payload.password(), payload.permissions(),
-                payload.personId(), Boolean.TRUE.equals(payload.ministryScopeOnly())), request.getRemoteAddr());
+                payload.personId(), Boolean.TRUE.equals(payload.ministryScopeOnly()), payload.email()), request.getRemoteAddr());
     }
 
     @PutMapping("/{id}")
@@ -58,7 +58,7 @@ public class UserAdministrationController {
             HttpServletRequest request) {
         return userService.update(principal, id, new UserAdministrationService.UpdateUserRequest(
                 payload.displayName(), payload.password(), payload.permissions(), payload.active(),
-                payload.personId(), Boolean.TRUE.equals(payload.ministryScopeOnly())), request.getRemoteAddr());
+                payload.personId(), Boolean.TRUE.equals(payload.ministryScopeOnly()), payload.email()), request.getRemoteAddr());
     }
 
     public record CreateUserPayload(
@@ -67,7 +67,8 @@ public class UserAdministrationController {
             @NotBlank @Size(min = 12, max = 128) String password,
             @NotNull List<@NotBlank @Size(max = 80) String> permissions,
             @Size(max = 36) String personId,
-            Boolean ministryScopeOnly) {
+            Boolean ministryScopeOnly,
+            @jakarta.validation.constraints.Email @Size(max = 255) String email) {
     }
 
     public record UpdateUserPayload(
@@ -76,6 +77,7 @@ public class UserAdministrationController {
             @NotNull List<@NotBlank @Size(max = 80) String> permissions,
             boolean active,
             @Size(max = 36) String personId,
-            Boolean ministryScopeOnly) {
+            Boolean ministryScopeOnly,
+            @jakarta.validation.constraints.Email @Size(max = 255) String email) {
     }
 }

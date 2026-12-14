@@ -21,6 +21,7 @@ export interface AuthSession {
   tokenType: 'Bearer';
   expiresAt: string;
   refreshExpiresAt: string;
+  avatarUrl?: string | null;
 }
 
 export interface Member {
@@ -78,6 +79,7 @@ export interface AdminUser {
   createdAt: string;
   personId?: string | null;
   ministryScopeOnly?: boolean;
+  email?: string | null;
 }
 
 export interface AdminUserInput {
@@ -88,6 +90,7 @@ export interface AdminUserInput {
   active?: boolean;
   personId?: string;
   ministryScopeOnly?: boolean;
+  email?: string;
 }
 
 export interface AuditEvent {
@@ -1766,4 +1769,69 @@ export interface BackupStatus {
 
 export function getBackupStatus(token: string, signal?: AbortSignal): Promise<BackupStatus> {
   return request('/api/v1/system/backup-status', { headers: authorized(token), signal });
+}
+
+export async function uploadUserAvatar(token: string, file: File): Promise<{ avatarUrl: string | null }> {
+  const body = new FormData();
+  body.set('file', file);
+  const response = await fetch(`${getApiBaseUrl()}/api/v1/auth/me/avatar`, {
+    method: 'POST',
+    headers: authorized(token),
+    body,
+  });
+  if (!response.ok) throw new Error(await responseMessage(response));
+  return response.json() as Promise<{ avatarUrl: string | null }>;
+}
+
+export function removeUserAvatar(token: string): Promise<void> {
+  return request('/api/v1/auth/me/avatar', { method: 'DELETE', headers: authorized(token) });
+}
+
+export function forgotPassword(identifier: string): Promise<{ message: string }> {
+  return request('/api/v1/auth/forgot-password', { method: 'POST', body: JSON.stringify({ identifier }) });
+}
+
+export function resetPassword(payload: { identifier: string; code: string; newPassword: string }): Promise<{ message: string }> {
+  return request('/api/v1/auth/reset-password', { method: 'POST', body: JSON.stringify(payload) });
+}
+
+export interface CommunicationStatus {
+  smtpConfigured: boolean;
+  smsConfigured: boolean;
+  smsProvider: string;
+  fromAddress: string;
+}
+
+export interface CommunicationLog {
+  id: string;
+  channel: 'EMAIL' | 'SMS';
+  subject: string | null;
+  body: string;
+  recipientCount: number;
+  status: string;
+  sentByName: string;
+  createdAt: string;
+}
+
+export interface CommunicationSendResult {
+  channel: string;
+  recipientCount: number;
+  deliveredCount: number;
+  status: string;
+  detail: string;
+}
+
+export function getCommunicationStatus(token: string, signal?: AbortSignal): Promise<CommunicationStatus> {
+  return request('/api/v1/communications/status', { headers: authorized(token), signal });
+}
+
+export function getCommunicationLogs(token: string, signal?: AbortSignal): Promise<CommunicationLog[]> {
+  return request('/api/v1/communications/logs', { headers: authorized(token), signal });
+}
+
+export function sendCommunication(
+  token: string,
+  payload: { channel: 'EMAIL' | 'SMS'; audience: string; orgUnitId?: string; subject?: string; body: string; customRecipients?: string[] },
+): Promise<CommunicationSendResult> {
+  return request('/api/v1/communications/send', { method: 'POST', headers: authorized(token), body: JSON.stringify(payload) });
 }

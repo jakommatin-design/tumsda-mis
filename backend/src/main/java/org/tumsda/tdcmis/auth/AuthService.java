@@ -2,6 +2,8 @@ package org.tumsda.tdcmis.auth;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
@@ -11,7 +13,10 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
+import org.tumsda.tdcmis.members.CloudinaryPhotoService;
+import org.tumsda.tdcmis.operations.CommunicationService;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -48,6 +53,8 @@ public class AuthService {
     private final JwtTokenService jwtTokenService;
     private final LoginAttemptService loginAttemptService;
     private final String setupToken;
+    private final ObjectProvider<CloudinaryPhotoService> photoServices;
+    private final ObjectProvider<CommunicationService> communicationServices;
 
     public AuthService(
             JdbcTemplate jdbcTemplate,
@@ -55,13 +62,28 @@ public class AuthService {
             ObjectMapper objectMapper,
             JwtTokenService jwtTokenService,
             LoginAttemptService loginAttemptService,
-            @Value("${tumsda.setup-token:}") String setupToken) {
+            String setupToken) {
+        this(jdbcTemplate, passwordEncoder, objectMapper, jwtTokenService, loginAttemptService, setupToken, null, null);
+    }
+
+    @Autowired
+    public AuthService(
+            JdbcTemplate jdbcTemplate,
+            PasswordEncoder passwordEncoder,
+            ObjectMapper objectMapper,
+            JwtTokenService jwtTokenService,
+            LoginAttemptService loginAttemptService,
+            @Value("${tumsda.setup-token:}") String setupToken,
+            ObjectProvider<CloudinaryPhotoService> photoServices,
+            ObjectProvider<CommunicationService> communicationServices) {
         this.jdbcTemplate = jdbcTemplate;
         this.passwordEncoder = passwordEncoder;
         this.objectMapper = objectMapper;
         this.jwtTokenService = jwtTokenService;
         this.loginAttemptService = loginAttemptService;
         this.setupToken = setupToken;
+        this.photoServices = photoServices;
+        this.communicationServices = communicationServices;
     }
 
     @Transactional
@@ -211,7 +233,7 @@ public class AuthService {
                 """, UUID.randomUUID().toString(), session.sessionId(), hashToken(refreshToken), session.refreshExpiresAt());
         return new AuthResponse(session.userId(), session.churchId(), session.username(), session.displayName(),
                 fromJson(session.rolesJson()), fromJson(session.permissionsJson()), accessToken, refreshToken,
-                "Bearer", accessExpiresAt, session.refreshExpiresAt().toInstant());
+                "Bearer", accessExpiresAt, session.refreshExpiresAt().toInstant(), resolveAvatarUrl(session.userId(), session.churchId()));
     }
 
     private AuthResponse createSession(
@@ -235,7 +257,147 @@ public class AuthService {
                 VALUES (?, ?, ?, ?)
                 """, UUID.randomUUID().toString(), sessionId, hashToken(refreshToken), Timestamp.from(refreshExpiresAt));
         return new AuthResponse(userId, churchId, username, displayName, roles, permissions,
-                accessToken, refreshToken, "Bearer", expiresAt, refreshExpiresAt);
+                accessToken, refreshToken, "Bearer", expiresAt, refreshExpiresAt, resolveAvatarUrl(userId, churchId));
+    }
+
+    @Transactional
+    public AvatarResponse uploadAvatar(AppPrincipal principal, MultipartFile file) {
+        CloudinaryPhotoService photoService = photoServices == null ? null : photoServices.getIfAvailable();
+        if (photoService == null) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Cloudinary photo storage is not available");
+        }
+        String previousPublicId = jdbcTemplate.query(
+                "SELECT avatar_public_id FROM app_users WHERE id = ? AND church_id = ?",
+                rs -> rs.next() ? rs.getString("avatar_public_id") : null,
+                principal.id(), principal.churchId());
+        CloudinaryPhotoService.CloudinaryPhoto uploaded = photoService.uploadUserAvatar(principal.churchId(), principal.id(), file);
+        jdbcTemplate.update("""
+                UPDATE app_users SET avatar_public_id = ?, avatar_version = ?, avatar_format = ?
+                WHERE id = ? AND church_id = ?
+                """, uploaded.publicId(), uploaded.version(), uploaded.format(), principal.id(), principal.churchId());
+        if (previousPublicId != null && !previousPublicId.isBlank() && !previousPublicId.equals(uploaded.publicId())) {
+            try { photoService.delete(previousPublicId); } catch (Exception ignored) { }
+        }
+        writeAudit(principal.churchId(), principal.id(), "USER_AVATAR_UPDATED", "USER", principal.id());
+        return new AvatarResponse(uploaded.url());
+    }
+
+    @Transactional
+    public void removeAvatar(AppPrincipal principal) {
+        CloudinaryPhotoService photoService = photoServices == null ? null : photoServices.getIfAvailable();
+        String previousPublicId = jdbcTemplate.query(
+                "SELECT avatar_public_id FROM app_users WHERE id = ? AND church_id = ?",
+                rs -> rs.next() ? rs.getString("avatar_public_id") : null,
+                principal.id(), principal.churchId());
+        jdbcTemplate.update("""
+                UPDATE app_users SET avatar_public_id = NULL, avatar_version = NULL, avatar_format = NULL
+                WHERE id = ? AND church_id = ?
+                """, principal.id(), principal.churchId());
+        if (photoService != null && previousPublicId != null && !previousPublicId.isBlank()) {
+            try { photoService.delete(previousPublicId); } catch (Exception ignored) { }
+        }
+        writeAudit(principal.churchId(), principal.id(), "USER_AVATAR_REMOVED", "USER", principal.id());
+    }
+
+    @Transactional
+    public PasswordResetStatus requestPasswordReset(String identifier) {
+        CommunicationService comms = communicationServices == null ? null : communicationServices.getIfAvailable();
+        if (comms == null) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Email service is not configured");
+        }
+        String needle = identifier == null ? "" : identifier.trim().toLowerCase(Locale.ROOT);
+        if (needle.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Enter your username or email");
+        }
+        List<ResetCandidate> users = jdbcTemplate.query("""
+                SELECT id, church_id, username, display_name, email
+                FROM app_users
+                WHERE active = TRUE AND (LOWER(username) = ? OR LOWER(COALESCE(email, '')) = ?)
+                LIMIT 1
+                """, (rs, i) -> new ResetCandidate(
+                rs.getString("id"), rs.getString("church_id"), rs.getString("username"),
+                rs.getString("display_name"), rs.getString("email")
+        ), needle, needle);
+
+        if (users.isEmpty() || users.getFirst().email() == null || users.getFirst().email().isBlank()) {
+            return new PasswordResetStatus("If an active account with an email matches, a reset code has been sent.");
+        }
+        ResetCandidate user = users.getFirst();
+        String code = String.format("%06d", SECURE_RANDOM.nextInt(1_000_000));
+        Instant expiresAt = Instant.now().plus(Duration.ofMinutes(15));
+        jdbcTemplate.update("""
+                INSERT INTO password_reset_tokens (id, church_id, user_id, token_hash, expires_at)
+                VALUES (?, ?, ?, ?, ?)
+                """, UUID.randomUUID().toString(), user.churchId(), user.id(), hashToken(code), Timestamp.from(expiresAt));
+        comms.sendSystemEmail(
+                user.email().trim(),
+                "TUMSDA MIS Password Reset Code",
+                "Hello " + user.displayName() + ",\n\n"
+                        + "Your TUMSDA MIS password reset code is: " + code + "\n"
+                        + "This code expires in 15 minutes. If you did not request this, ignore this message.\n");
+        writeAudit(user.churchId(), user.id(), "PASSWORD_RESET_REQUESTED", "USER", user.id());
+        return new PasswordResetStatus("Reset code sent to the account's email address.");
+    }
+
+    @Transactional
+    public PasswordResetStatus confirmPasswordReset(String identifier, String code, String newPassword) {
+        String needle = identifier == null ? "" : identifier.trim().toLowerCase(Locale.ROOT);
+        String cleanCode = code == null ? "" : code.trim();
+        if (needle.isBlank() || cleanCode.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Username/email and reset code are required");
+        }
+        List<ResetCandidate> users = jdbcTemplate.query("""
+                SELECT id, church_id, username, display_name, email
+                FROM app_users
+                WHERE active = TRUE AND (LOWER(username) = ? OR LOWER(COALESCE(email, '')) = ?)
+                LIMIT 1
+                """, (rs, i) -> new ResetCandidate(
+                rs.getString("id"), rs.getString("church_id"), rs.getString("username"),
+                rs.getString("display_name"), rs.getString("email")
+        ), needle, needle);
+        if (users.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid or expired reset code");
+        }
+        ResetCandidate user = users.getFirst();
+        List<String> tokenIds = jdbcTemplate.query("""
+                SELECT id FROM password_reset_tokens
+                WHERE church_id = ? AND user_id = ? AND token_hash = ?
+                  AND used_at IS NULL AND expires_at > CURRENT_TIMESTAMP
+                ORDER BY created_at DESC LIMIT 1
+                """, (rs, i) -> rs.getString("id"), user.churchId(), user.id(), hashToken(cleanCode));
+        if (tokenIds.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid or expired reset code");
+        }
+        jdbcTemplate.update("UPDATE password_reset_tokens SET used_at = CURRENT_TIMESTAMP WHERE id = ?", tokenIds.getFirst());
+        jdbcTemplate.update("UPDATE app_users SET password_hash = ? WHERE id = ? AND church_id = ?",
+                passwordEncoder.encode(newPassword), user.id(), user.churchId());
+        jdbcTemplate.update("UPDATE auth_sessions SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = ? AND revoked_at IS NULL", user.id());
+        writeAudit(user.churchId(), user.id(), "PASSWORD_RESET_COMPLETED", "USER", user.id());
+        return new PasswordResetStatus("Password updated. You can now sign in.");
+    }
+
+    private String resolveAvatarUrl(String userId, String churchId) {
+        CloudinaryPhotoService photoService = photoServices == null ? null : photoServices.getIfAvailable();
+        if (photoService == null || !photoService.isConfigured()) return null;
+        List<AvatarRow> rows = jdbcTemplate.query("""
+                SELECT u.avatar_public_id, u.avatar_version, u.avatar_format,
+                       p.profile_photo_public_id, p.profile_photo_version, p.profile_photo_format
+                FROM app_users u
+                LEFT JOIN people p ON p.church_id = u.church_id AND p.id = u.person_id
+                WHERE u.id = ? AND u.church_id = ?
+                """, (rs, i) -> new AvatarRow(
+                rs.getString("avatar_public_id"), (Long) rs.getObject("avatar_version"), rs.getString("avatar_format"),
+                rs.getString("profile_photo_public_id"), (Long) rs.getObject("profile_photo_version"), rs.getString("profile_photo_format")
+        ), userId, churchId);
+        if (rows.isEmpty()) return null;
+        AvatarRow row = rows.getFirst();
+        if (row.avatarPublicId() != null && row.avatarVersion() != null && row.avatarFormat() != null) {
+            return photoService.deliveryUrl(row.avatarPublicId(), row.avatarVersion(), row.avatarFormat());
+        }
+        if (row.memberPublicId() != null && row.memberVersion() != null && row.memberFormat() != null) {
+            return photoService.deliveryUrl(row.memberPublicId(), row.memberVersion(), row.memberFormat());
+        }
+        return null;
     }
 
     private String issueAccessToken(String sessionId, String userId, Instant expiresAt) {
@@ -348,6 +510,20 @@ public class AuthService {
             String refreshToken,
             String tokenType,
             Instant expiresAt,
-            Instant refreshExpiresAt) {
+            Instant refreshExpiresAt,
+            String avatarUrl) {
+        public AuthResponse(
+                String userId, String churchId, String username, String displayName,
+                List<String> roles, List<String> permissions, String accessToken, String refreshToken,
+                String tokenType, Instant expiresAt, Instant refreshExpiresAt) {
+            this(userId, churchId, username, displayName, roles, permissions, accessToken, refreshToken,
+                    tokenType, expiresAt, refreshExpiresAt, null);
+        }
     }
+
+    public record AvatarResponse(String avatarUrl) { }
+    public record PasswordResetStatus(String message) { }
+    private record ResetCandidate(String id, String churchId, String username, String displayName, String email) { }
+    private record AvatarRow(String avatarPublicId, Long avatarVersion, String avatarFormat,
+                             String memberPublicId, Long memberVersion, String memberFormat) { }
 }

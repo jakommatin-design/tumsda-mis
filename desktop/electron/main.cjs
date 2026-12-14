@@ -96,6 +96,8 @@ async function registerAppProtocol() {
         '.jpg': 'image/jpeg',
         '.jpeg': 'image/jpeg',
         '.svg': 'image/svg+xml',
+        '.woff2': 'font/woff2',
+        '.woff': 'font/woff',
       }[path.extname(requestedFile).toLowerCase()] || 'application/octet-stream';
       return new Response(content, { headers: { 'Content-Type': contentType } });
     } catch {
@@ -122,7 +124,14 @@ async function createWindow() {
     },
   });
 
-  mainWindow.once('ready-to-show', () => mainWindow.show());
+  mainWindow.once('ready-to-show', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
+  });
+  setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+      mainWindow.show();
+    }
+  }, 1500);
   mainWindow.on('resize', saveWindowBounds);
   mainWindow.on('move', saveWindowBounds);
   mainWindow.on('close', () => {
@@ -163,16 +172,29 @@ async function createWindow() {
   }
 }
 
-app.whenReady().then(async () => {
-  configureCameraPermission();
-  await registerAppProtocol();
-  ipcMain.handle('tumsda:update-status', () => getUpdateStatus());
-  await createWindow();
-  initAutoUpdater();
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) void createWindow();
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
   });
-});
+
+  app.whenReady().then(async () => {
+    configureCameraPermission();
+    await registerAppProtocol();
+    ipcMain.handle('tumsda:update-status', () => getUpdateStatus());
+    await createWindow();
+    initAutoUpdater();
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) void createWindow();
+    });
+  });
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
