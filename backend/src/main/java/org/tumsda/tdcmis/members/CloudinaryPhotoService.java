@@ -66,11 +66,9 @@ public class CloudinaryPhotoService {
         requireConfigured();
         byte[] image = readAndValidate(file);
         String format = validateImage(image, file.getContentType());
-        String folder = "tumsda/" + kind + "/" + safeId(churchId);
-        String publicId = folder + "/" + safeId(ownerId) + "-" + UUID.randomUUID();
+        String publicId = "tumsda/" + kind + "/" + safeId(churchId) + "/" + safeId(ownerId) + "-" + UUID.randomUUID();
         long timestamp = Instant.now().getEpochSecond();
         Map<String, String> signedFields = new TreeMap<>();
-        signedFields.put("folder", folder);
         signedFields.put("public_id", publicId);
         signedFields.put("timestamp", Long.toString(timestamp));
         signedFields.put("type", "authenticated");
@@ -93,10 +91,11 @@ public class CloudinaryPhotoService {
             String savedPublicId = result.path("public_id").asText();
             long version = result.path("version").asLong(-1);
             String savedFormat = result.path("format").asText();
-            if (!savedPublicId.equals(publicId) || version < 1 || !format.equals(savedFormat)) {
+            if (savedPublicId == null || savedPublicId.isBlank() || version < 1 || savedFormat == null || savedFormat.isBlank()) {
                 throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Cloudinary returned incomplete member photo metadata");
             }
-            return new CloudinaryPhoto(savedPublicId, version, savedFormat, deliveryUrl(savedPublicId, version, savedFormat));
+            String normalizedFormat = "jpeg".equalsIgnoreCase(savedFormat) ? "jpg" : savedFormat.toLowerCase();
+            return new CloudinaryPhoto(savedPublicId, version, normalizedFormat, deliveryUrl(savedPublicId, version, normalizedFormat));
         } catch (IOException exception) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Could not read the Cloudinary response");
         } catch (InterruptedException exception) {
@@ -106,8 +105,8 @@ public class CloudinaryPhotoService {
     }
 
     public String deliveryUrl(String publicId, long version, String format) {
-        if (!isConfigured() || !publicId.matches("tumsda/(members|users)/[a-fA-F0-9-]+/[a-fA-F0-9-]+")
-                || version < 1 || !format.matches("jpg|png")) {
+        if (!isConfigured() || publicId == null || !publicId.matches("tumsda/(members|users)/[a-zA-Z0-9_/-]+")
+                || version < 1 || format == null || !format.matches("jpg|png")) {
             return null;
         }
         String toSign = publicId + "." + format;
@@ -119,7 +118,7 @@ public class CloudinaryPhotoService {
 
     public void delete(String publicId) {
         requireConfigured();
-        if (publicId == null || !publicId.matches("tumsda/(members|users)/[a-fA-F0-9-]+/[a-fA-F0-9-]+")) return;
+        if (publicId == null || !publicId.matches("tumsda/(members|users)/[a-zA-Z0-9_/-]+")) return;
         long timestamp = Instant.now().getEpochSecond();
         Map<String, String> signedFields = new TreeMap<>();
         signedFields.put("public_id", publicId);
